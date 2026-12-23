@@ -49,13 +49,15 @@ Grant **foreground** location permission when asked. Walk so GPS moves into a he
 
 Set a home tile while standing on it. Going more than two tiles away starts an activity. End it with **End activity**, or by walking back onto the home tile. When an activity ends, you can add a description, and you can edit that description later from **Activities**.
 
+Pick a destination on the map, add checkpoints, and read the route distance in the app. **Open in Google Maps** launches the Google Maps app with that destination and those stops. Distance is the straight-line total through the selected points, so the app does not call the Directions API.
+
 ## Scripts
 
 ```bash
 npm start          # Expo dev server
 npm run android    # open Android
 npm run ios        # open iOS
-npm test           # hex grid, heat map, and activity unit tests
+npm test           # hex grid, heat map, activity, and route unit tests
 npm run typecheck  # TypeScript
 ```
 
@@ -67,6 +69,7 @@ npm run typecheck  # TypeScript
 - Marks the hex you are standing in as discovered
 - Heat map of visit counts, persisted on the device
 - Home tile, activity sessions, and activity descriptions
+- Destination, checkpoints, route distance, and Google Maps add-stop handoff
 - Simple discovered count
 
 Out of scope here: home-server web app, path planning, treasures, health stats, watches, background activity detection, and shareable summaries.

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -11,7 +12,14 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import MapView, { Polygon, PROVIDER_GOOGLE, type Region } from 'react-native-maps';
+import MapView, {
+  Marker,
+  Polygon,
+  Polyline,
+  PROVIDER_GOOGLE,
+  type MapPressEvent,
+  type Region,
+} from 'react-native-maps';
 
 import {
   activeActivity,
@@ -35,6 +43,16 @@ import {
   type MapRegion,
   type MapSize,
 } from './src/hex';
+import {
+  addCheckpoint,
+  emptyRoutePlan,
+  formatDistance,
+  googleMapsDirectionsUrl,
+  MAX_CHECKPOINTS,
+  routeDistanceMeters,
+  routePoints,
+  type RoutePlan,
+} from './src/route';
 import { useForegroundLocation } from './src/useForegroundLocation';
 import {
   discoveredCount,
@@ -66,6 +84,9 @@ export default function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [editingActivityId, setEditingActivityId] = useState<string | null>(null);
   const [draftDescription, setDraftDescription] = useState('');
+  const [routePlan, setRoutePlan] = useState<RoutePlan>(emptyRoutePlan());
+  const [pickMode, setPickMode] = useState<'destination' | 'checkpoint' | null>(null);
+  const [routeError, setRouteError] = useState<string | null>(null);
   const lastVisitedHexId = useRef<HexId | null>(null);
   const centeredOnce = useRef(false);
   const activityStateRef = useRef(activityState);
@@ -160,6 +181,11 @@ export default function App() {
   const currentActivity = activeActivity(activityState);
   const editingActivity =
     activityState.activities.find((activity) => activity.id === editingActivityId) ?? null;
+  const routeOrigin = location.fix
+    ? { latitude: location.fix.latitude, longitude: location.fix.longitude }
+    : null;
+  const plannedPoints = routePoints(routeOrigin, routePlan);
+  const plannedDistance = routeDistanceMeters(routeOrigin, routePlan);
 
   function persistActivities(next: ActivityState) {
     setActivityState(next);
@@ -195,6 +221,34 @@ export default function App() {
     setHistoryOpen(false);
     setEditingActivityId(activity.id);
     setDraftDescription(activity.description);
+  }
+
+  function handleMapPress(event: MapPressEvent) {
+    if (!pickMode) {
+      return;
+    }
+    const point = event.nativeEvent.coordinate;
+    if (pickMode === 'destination') {
+      setRoutePlan((previous) => ({ ...previous, destination: point }));
+    } else {
+      setRoutePlan((previous) => addCheckpoint(previous, point));
+    }
+    setPickMode(null);
+    setRouteError(null);
+  }
+
+  async function handleOpenInGoogleMaps() {
+    const url = googleMapsDirectionsUrl(routeOrigin, routePlan);
+    if (!url) {
+      setRouteError('Pick a destination first.');
+      return;
+    }
+    try {
+      await Linking.openURL(url);
+      setRouteError(null);
+    } catch {
+      setRouteError('Could not open Google Maps.');
+    }
   }
 
   function handleFollowMe() {
@@ -252,6 +306,7 @@ export default function App() {
           setRegion((previous) => (regionsClose(previous, next) ? previous : next));
         }}
         onPanDrag={() => setFollowUser(false)}
+        onPress={handleMapPress}
       >
         {visibleHexes.map((hex) => {
           const visitCount = visits[hex.id]?.visits ?? 0;
@@ -274,6 +329,20 @@ export default function App() {
             />
           );
         })}
+        {plannedPoints.length > 1 ? (
+          <Polyline coordinates={plannedPoints} strokeColor="#1D4ED8" strokeWidth={3} />
+        ) : null}
+        {routePlan.checkpoints.map((checkpoint, index) => (
+          <Marker
+            key={`checkpoint-${index}-${checkpoint.latitude}-${checkpoint.longitude}`}
+            coordinate={checkpoint}
+            title={`Checkpoint ${index + 1}`}
+            pinColor="#D97706"
+          />
+        ))}
+        {routePlan.destination ? (
+          <Marker coordinate={routePlan.destination} title="Destination" pinColor="#1D4ED8" />
+        ) : null}
       </MapView>
 
       <View style={styles.hud} pointerEvents="box-none">
@@ -301,6 +370,20 @@ export default function App() {
           {location.fix?.accuracy != null ? (
             <Text style={styles.meta}>GPS ±{Math.round(location.fix.accuracy)} m</Text>
           ) : null}
+          {routePlan.destination ? (
+            <Text style={styles.meta}>
+              Route {formatDistance(plannedDistance)}
+              {routePlan.checkpoints.length > 0
+                ? ` · ${routePlan.checkpoints.length} checkpoint${routePlan.checkpoints.length === 1 ? '' : 's'}`
+                : ''}
+            </Text>
+          ) : null}
+          {pickMode ? (
+            <Text style={styles.meta}>
+              Tap the map to set the {pickMode === 'destination' ? 'destination' : 'checkpoint'}.
+            </Text>
+          ) : null}
+          {routeError ? <Text style={styles.meta}>{routeError}</Text> : null}
         </View>
 
         <View style={styles.actions}>
@@ -321,6 +404,48 @@ export default function App() {
           <Pressable style={styles.secondaryButton} onPress={() => setHistoryOpen(true)}>
             <Text style={styles.secondaryLabel}>Activities</Text>
           </Pressable>
+          <Pressable
+            style={styles.secondaryButton}
+            onPress={() => {
+              setFollowUser(false);
+              setPickMode('destination');
+            }}
+          >
+            <Text style={styles.secondaryLabel}>
+              {routePlan.destination ? 'Move destination' : 'Pick destination'}
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[
+              styles.secondaryButton,
+              (!routePlan.destination || routePlan.checkpoints.length >= MAX_CHECKPOINTS) &&
+                styles.actionDisabled,
+            ]}
+            disabled={!routePlan.destination || routePlan.checkpoints.length >= MAX_CHECKPOINTS}
+            onPress={() => {
+              setFollowUser(false);
+              setPickMode('checkpoint');
+            }}
+          >
+            <Text style={styles.secondaryLabel}>Add checkpoint</Text>
+          </Pressable>
+          {routePlan.destination ? (
+            <Pressable style={styles.actionButton} onPress={() => void handleOpenInGoogleMaps()}>
+              <Text style={styles.actionLabel}>Open in Google Maps</Text>
+            </Pressable>
+          ) : null}
+          {routePlan.destination || routePlan.checkpoints.length > 0 ? (
+            <Pressable
+              style={styles.secondaryButton}
+              onPress={() => {
+                setRoutePlan(emptyRoutePlan());
+                setPickMode(null);
+                setRouteError(null);
+              }}
+            >
+              <Text style={styles.secondaryLabel}>Clear route</Text>
+            </Pressable>
+          ) : null}
           {!followUser ? (
             <Pressable style={styles.actionButton} onPress={handleFollowMe}>
               <Text style={styles.actionLabel}>Follow me</Text>

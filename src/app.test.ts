@@ -28,6 +28,13 @@ import {
   serializeVisitState,
   visitsFromDiscoveredIds,
 } from './visits';
+import {
+  addCheckpoint,
+  emptyRoutePlan,
+  formatDistance,
+  googleMapsDirectionsUrl,
+  routeDistanceMeters,
+} from './route';
 
 const STOCKHOLM = { latitude: 59.3293, longitude: 18.0686 };
 const WALK_REGION = {
@@ -150,5 +157,32 @@ describe('discovery persistence', () => {
   it('round-trips discovered hex ids', () => {
     const ids = ['59:1:2', '59:1:3'];
     assert.deepEqual(parseDiscoveryState(serializeDiscoveryState(ids)), ids);
+  });
+});
+
+describe('route planning', () => {
+  const origin = { latitude: 59.3293, longitude: 18.0686 };
+  const checkpoint = { latitude: 59.331, longitude: 18.07 };
+  const destination = { latitude: 59.334, longitude: 18.075 };
+
+  it('sums straight-line distance through checkpoints', () => {
+    const plan = addCheckpoint({ destination, checkpoints: [] }, checkpoint);
+    const total = routeDistanceMeters(origin, plan);
+    assert.ok(total > 400);
+    assert.ok(total < 900);
+    assert.equal(formatDistance(850), '850 m');
+    assert.equal(formatDistance(1500), '1.5 km');
+  });
+
+  it('builds a Google Maps directions URL with add-stop waypoints', () => {
+    const plan = addCheckpoint({ destination, checkpoints: [] }, checkpoint);
+    const url = googleMapsDirectionsUrl(origin, plan);
+    assert.ok(url);
+    assert.match(url, /^https:\/\/www\.google\.com\/maps\/dir\/\?/);
+    assert.match(url, /api=1/);
+    assert.match(url, /travelmode=walking/);
+    assert.match(url, /waypoints=59\.331000%2C18\.070000/);
+    assert.match(url, /destination=59\.334000%2C18\.075000/);
+    assert.equal(googleMapsDirectionsUrl(origin, emptyRoutePlan()), null);
   });
 });
