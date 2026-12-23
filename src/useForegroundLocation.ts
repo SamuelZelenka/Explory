@@ -35,7 +35,7 @@ export function useForegroundLocation(): ForegroundLocationState {
         }
         if (status !== Location.PermissionStatus.GRANTED) {
           setPermission('denied');
-          setError('Location permission is required to discover hexes you walk into.');
+          setError('Location permission is required to show your current hex, home tile, and activities.');
           return;
         }
         setPermission('granted');

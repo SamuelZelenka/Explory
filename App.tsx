@@ -1,5 +1,7 @@
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import * as DocumentPicker from 'expo-document-picker';
+import { File } from 'expo-file-system';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -12,14 +14,6 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import MapView, {
-  Marker,
-  Polygon,
-  Polyline,
-  PROVIDER_GOOGLE,
-  type MapPressEvent,
-  type Region,
-} from 'react-native-maps';
 
 import {
   activeActivity,
@@ -35,11 +29,12 @@ import {
   type ActivityState,
 } from './src/activity';
 import { loadActivityState, loadVisitMap, saveActivityState, saveVisitMap } from './src/appStorage';
+import { HexHeatMap } from './src/HexHeatMap';
 import {
   hexAt,
-  hexesInRegion,
   shouldShowGrid,
   type HexId,
+  type LatLng,
   type MapRegion,
   type MapSize,
 } from './src/hex';
@@ -53,14 +48,9 @@ import {
   routePoints,
   type RoutePlan,
 } from './src/route';
+import { importTimelineJson, MAX_IMPORT_CHARS } from './src/timelineImport';
 import { useForegroundLocation } from './src/useForegroundLocation';
-import {
-  discoveredCount,
-  heatFill,
-  maxVisits,
-  recordVisit,
-  type VisitMap,
-} from './src/visits';
+import { discoveredCount, type VisitMap } from './src/visits';
 
 const FALLBACK_REGION: MapRegion = {
   latitude: 59.3293,
@@ -70,11 +60,11 @@ const FALLBACK_REGION: MapRegion = {
 };
 
 const MAX_DISCOVERY_ACCURACY_METERS = 40;
-const REGION_EPSILON = 0.00002;
+const MIN_DELTA = 0.002;
+const MAX_DELTA = 0.35;
 
 export default function App() {
   const location = useForegroundLocation();
-  const mapRef = useRef<MapView | null>(null);
   const [visits, setVisits] = useState<VisitMap>({});
   const [activityState, setActivityState] = useState<ActivityState>(emptyActivityState());
   const [hydrated, setHydrated] = useState(false);
@@ -87,7 +77,8 @@ export default function App() {
   const [routePlan, setRoutePlan] = useState<RoutePlan>(emptyRoutePlan());
   const [pickMode, setPickMode] = useState<'destination' | 'checkpoint' | null>(null);
   const [routeError, setRouteError] = useState<string | null>(null);
-  const lastVisitedHexId = useRef<HexId | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importMessage, setImportMessage] = useState<string | null>(null);
   const centeredOnce = useRef(false);
   const activityStateRef = useRef(activityState);
   activityStateRef.current = activityState;
@@ -116,22 +107,6 @@ export default function App() {
     if (!hydrated || !gpsUsable || !currentHexId) {
       return;
     }
-    if (lastVisitedHexId.current === currentHexId) {
-      return;
-    }
-    lastVisitedHexId.current = currentHexId;
-    const visitedAt = new Date().toISOString();
-    setVisits((previous) => {
-      const next = recordVisit(previous, currentHexId, visitedAt);
-      void saveVisitMap(next);
-      return next;
-    });
-  }, [hydrated, gpsUsable, currentHexId]);
-
-  useEffect(() => {
-    if (!hydrated || !gpsUsable || !currentHexId) {
-      return;
-    }
     const previous = activityStateRef.current;
     let next = previous;
     if (isAwayFromHome(next.homeHexId, currentHexId) && !next.activeActivityId) {
@@ -154,29 +129,21 @@ export default function App() {
   }, [hydrated, gpsUsable, currentHexId, activityState.homeHexId]);
 
   useEffect(() => {
-    if (!location.fix || centeredOnce.current) {
+    if (!location.fix) {
       return;
     }
-    centeredOnce.current = true;
-    const nextRegion: MapRegion = {
-      latitude: location.fix.latitude,
-      longitude: location.fix.longitude,
-      latitudeDelta: FALLBACK_REGION.latitudeDelta,
-      longitudeDelta: FALLBACK_REGION.longitudeDelta,
-    };
-    setRegion(nextRegion);
-    mapRef.current?.animateToRegion(nextRegion, 350);
-  }, [location.fix]);
+    if (!centeredOnce.current || followUser) {
+      centeredOnce.current = true;
+      setRegion((previous) => ({
+        latitude: location.fix!.latitude,
+        longitude: location.fix!.longitude,
+        latitudeDelta: previous.latitudeDelta,
+        longitudeDelta: previous.longitudeDelta,
+      }));
+    }
+  }, [followUser, location.fix]);
 
   const showGrid = mapSize.width > 0 && shouldShowGrid(region, mapSize);
-  const visibleHexes = useMemo(() => {
-    if (!showGrid) {
-      return [];
-    }
-    return hexesInRegion(region);
-  }, [region, showGrid]);
-
-  const peakVisits = maxVisits(visits);
   const discovered = discoveredCount(visits);
   const currentActivity = activeActivity(activityState);
   const editingActivity =
@@ -186,6 +153,39 @@ export default function App() {
     : null;
   const plannedPoints = routePoints(routeOrigin, routePlan);
   const plannedDistance = routeDistanceMeters(routeOrigin, routePlan);
+  const currentFix = location.fix
+    ? { latitude: location.fix.latitude, longitude: location.fix.longitude }
+    : null;
+
+  const handleRegionChange = useCallback((next: MapRegion) => {
+    setRegion(next);
+  }, []);
+
+  const handleMapSize = useCallback((size: MapSize) => {
+    setMapSize((previous) =>
+      previous.width === size.width && previous.height === size.height ? previous : size,
+    );
+  }, []);
+
+  const handlePanStart = useCallback(() => {
+    setFollowUser(false);
+  }, []);
+
+  const handlePressLatLng = useCallback(
+    (point: LatLng) => {
+      if (!pickMode) {
+        return;
+      }
+      if (pickMode === 'destination') {
+        setRoutePlan((previous) => ({ ...previous, destination: point }));
+      } else {
+        setRoutePlan((previous) => addCheckpoint(previous, point));
+      }
+      setPickMode(null);
+      setRouteError(null);
+    },
+    [pickMode],
+  );
 
   function persistActivities(next: ActivityState) {
     setActivityState(next);
@@ -223,20 +223,6 @@ export default function App() {
     setDraftDescription(activity.description);
   }
 
-  function handleMapPress(event: MapPressEvent) {
-    if (!pickMode) {
-      return;
-    }
-    const point = event.nativeEvent.coordinate;
-    if (pickMode === 'destination') {
-      setRoutePlan((previous) => ({ ...previous, destination: point }));
-    } else {
-      setRoutePlan((previous) => addCheckpoint(previous, point));
-    }
-    setPickMode(null);
-    setRouteError(null);
-  }
-
   async function handleOpenInGoogleMaps() {
     const url = googleMapsDirectionsUrl(routeOrigin, routePlan);
     if (!url) {
@@ -256,15 +242,62 @@ export default function App() {
     if (!location.fix) {
       return;
     }
-    mapRef.current?.animateToRegion(
-      {
-        latitude: location.fix.latitude,
-        longitude: location.fix.longitude,
-        latitudeDelta: region.latitudeDelta,
-        longitudeDelta: region.longitudeDelta,
-      },
-      250,
-    );
+    setRegion((previous) => ({
+      latitude: location.fix!.latitude,
+      longitude: location.fix!.longitude,
+      latitudeDelta: previous.latitudeDelta,
+      longitudeDelta: previous.longitudeDelta,
+    }));
+  }
+
+  function zoomBy(factor: number) {
+    setFollowUser(false);
+    setRegion((previous) => ({
+      ...previous,
+      latitudeDelta: clamp(previous.latitudeDelta * factor, MIN_DELTA, MAX_DELTA),
+      longitudeDelta: clamp(previous.longitudeDelta * factor, MIN_DELTA, MAX_DELTA),
+    }));
+  }
+
+  async function handleImportTimeline() {
+    setImporting(true);
+    setImportMessage(null);
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: ['application/json', 'text/json', 'text/plain', '*/*'],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (picked.canceled || !picked.assets[0]) {
+        return;
+      }
+      const asset = picked.assets[0];
+      if (asset.size != null && asset.size > MAX_IMPORT_CHARS) {
+        throw new Error('This Timeline file is too large to import on the phone. Export a shorter range if you can.');
+      }
+      const file = new File(asset.uri);
+      const text = await file.text();
+      const imported = importTimelineJson(text);
+      setVisits(imported.visits);
+      await saveVisitMap(imported.visits);
+      const lastPoint = [...imported.points].sort((a, b) => (a.timeMs ?? 0) - (b.timeMs ?? 0)).at(-1);
+      if (lastPoint) {
+        setFollowUser(false);
+        setRegion((previous) => ({
+          latitude: lastPoint.latitude,
+          longitude: lastPoint.longitude,
+          latitudeDelta: previous.latitudeDelta,
+          longitudeDelta: previous.longitudeDelta,
+        }));
+      }
+      setImportMessage(
+        `Imported ${imported.points.length} Timeline points into ${discoveredCount(imported.visits)} hexes.`,
+      );
+    } catch (caught) {
+      setImportMessage(caught instanceof Error ? caught.message : 'Could not import that Timeline file.');
+    } finally {
+      setImporting(false);
+    }
   }
 
   if (Platform.OS === 'web') {
@@ -273,7 +306,7 @@ export default function App() {
         <Text style={styles.title}>Explory</Text>
         <Text style={styles.body}>
           This slice runs on iPhone and Android. Open the project with Expo Go or a development
-          build to use Google Maps and GPS.
+          build to import Timeline data and view the hex heat map.
         </Text>
         <StatusBar style="dark" />
       </View>
@@ -282,75 +315,28 @@ export default function App() {
 
   return (
     <View style={styles.container}>
-      <MapView
-        ref={mapRef}
-        style={StyleSheet.absoluteFill}
-        provider={PROVIDER_GOOGLE}
-        initialRegion={FALLBACK_REGION}
-        followsUserLocation={followUser}
-        showsUserLocation
-        showsMyLocationButton={false}
-        rotateEnabled={false}
-        pitchEnabled={false}
-        toolbarEnabled={false}
-        moveOnMarkerPress={false}
-        cacheEnabled
-        loadingEnabled
-        onLayout={(event) => {
-          const { width, height } = event.nativeEvent.layout;
-          setMapSize((previous) =>
-            previous.width === width && previous.height === height ? previous : { width, height },
-          );
-        }}
-        onRegionChangeComplete={(next: Region) => {
-          setRegion((previous) => (regionsClose(previous, next) ? previous : next));
-        }}
-        onPanDrag={() => setFollowUser(false)}
-        onPress={handleMapPress}
-      >
-        {visibleHexes.map((hex) => {
-          const visitCount = visits[hex.id]?.visits ?? 0;
-          const isCurrent = currentHex?.id === hex.id;
-          const isHome = activityState.homeHexId === hex.id;
-          return (
-            <Polygon
-              key={hex.id}
-              coordinates={hex.coordinates}
-              strokeColor={isHome ? '#1D4ED8' : isCurrent ? '#0F766E' : visitCount > 0 ? '#9A3412' : '#334155'}
-              strokeWidth={isHome || isCurrent ? 2.5 : 1}
-              fillColor={
-                visitCount > 0
-                  ? heatFill(visitCount, peakVisits)
-                  : isCurrent
-                    ? 'rgba(15, 118, 110, 0.16)'
-                    : 'rgba(15, 23, 42, 0.06)'
-              }
-              tappable={false}
-            />
-          );
-        })}
-        {plannedPoints.length > 1 ? (
-          <Polyline coordinates={plannedPoints} strokeColor="#1D4ED8" strokeWidth={3} />
-        ) : null}
-        {routePlan.checkpoints.map((checkpoint, index) => (
-          <Marker
-            key={`checkpoint-${index}-${checkpoint.latitude}-${checkpoint.longitude}`}
-            coordinate={checkpoint}
-            title={`Checkpoint ${index + 1}`}
-            pinColor="#D97706"
-          />
-        ))}
-        {routePlan.destination ? (
-          <Marker coordinate={routePlan.destination} title="Destination" pinColor="#1D4ED8" />
-        ) : null}
-      </MapView>
+      <HexHeatMap
+        region={region}
+        mapSize={mapSize}
+        visits={visits}
+        currentHexId={currentHexId}
+        homeHexId={activityState.homeHexId}
+        currentFix={currentFix}
+        routePoints={plannedPoints}
+        destination={routePlan.destination}
+        checkpoints={routePlan.checkpoints}
+        onRegionChange={handleRegionChange}
+        onMapSize={handleMapSize}
+        onPressLatLng={handlePressLatLng}
+        onPanStart={handlePanStart}
+      />
 
       <View style={styles.hud} pointerEvents="box-none">
         <View style={styles.card}>
           <Text style={styles.kicker}>Explory</Text>
           <Text style={styles.count}>{discovered}</Text>
           <Text style={styles.caption}>
-            {discovered === 1 ? 'hex discovered' : 'hexes discovered'}
+            {discovered === 1 ? 'hex visited' : 'hexes visited'}
           </Text>
           {currentHex ? (
             <Text style={styles.meta}>Standing in {currentHex.id}</Text>
@@ -370,6 +356,12 @@ export default function App() {
           {location.fix?.accuracy != null ? (
             <Text style={styles.meta}>GPS ±{Math.round(location.fix.accuracy)} m</Text>
           ) : null}
+          {discovered === 0 ? (
+            <Text style={styles.meta}>Import a Timeline export to fill the heat map.</Text>
+          ) : (
+            <Text style={styles.meta}>Heat map comes from the imported Timeline file.</Text>
+          )}
+          {importMessage ? <Text style={styles.meta}>{importMessage}</Text> : null}
           {routePlan.destination ? (
             <Text style={styles.meta}>
               Route {formatDistance(plannedDistance)}
@@ -387,6 +379,13 @@ export default function App() {
         </View>
 
         <View style={styles.actions}>
+          <Pressable
+            style={[styles.actionButton, importing && styles.actionDisabled]}
+            onPress={() => void handleImportTimeline()}
+            disabled={importing}
+          >
+            <Text style={styles.actionLabel}>{importing ? 'Importing…' : 'Import Timeline'}</Text>
+          </Pressable>
           <Pressable
             style={[styles.actionButton, !currentHexId && styles.actionDisabled]}
             onPress={handleSetHome}
@@ -446,6 +445,12 @@ export default function App() {
               <Text style={styles.secondaryLabel}>Clear route</Text>
             </Pressable>
           ) : null}
+          <Pressable style={styles.secondaryButton} onPress={() => zoomBy(0.6)}>
+            <Text style={styles.secondaryLabel}>Zoom in</Text>
+          </Pressable>
+          <Pressable style={styles.secondaryButton} onPress={() => zoomBy(1.6)}>
+            <Text style={styles.secondaryLabel}>Zoom out</Text>
+          </Pressable>
           {!followUser ? (
             <Pressable style={styles.actionButton} onPress={handleFollowMe}>
               <Text style={styles.actionLabel}>Follow me</Text>
@@ -537,13 +542,8 @@ export default function App() {
   );
 }
 
-function regionsClose(a: MapRegion, b: MapRegion): boolean {
-  return (
-    Math.abs(a.latitude - b.latitude) < REGION_EPSILON &&
-    Math.abs(a.longitude - b.longitude) < REGION_EPSILON &&
-    Math.abs(a.latitudeDelta - b.latitudeDelta) < REGION_EPSILON &&
-    Math.abs(a.longitudeDelta - b.longitudeDelta) < REGION_EPSILON
-  );
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
 }
 
 function createActivityId(): string {
@@ -596,6 +596,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     minWidth: 168,
+    maxWidth: '100%',
     shadowColor: '#0F172A',
     shadowOpacity: 0.12,
     shadowRadius: 12,

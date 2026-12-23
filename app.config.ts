@@ -1,7 +1,5 @@
 import type { ExpoConfig } from 'expo/config';
 
-const googleMapsApiKey = process.env.GOOGLE_MAPS_API_KEY ?? '';
-
 const config: ExpoConfig = {
   name: 'Explory',
   slug: 'explory',
@@ -15,7 +13,7 @@ const config: ExpoConfig = {
     bundleIdentifier: 'app.explory.mobile',
     infoPlist: {
       NSLocationWhenInUseUsageDescription:
-        'Explory uses your location to mark hexes you walk into as discovered.',
+        'Explory uses your location to show your current hex, home tile, and activities.',
     },
   },
   android: {
@@ -37,22 +35,12 @@ const config: ExpoConfig = {
       'expo-location',
       {
         locationWhenInUsePermission:
-          'Explory uses your location to mark hexes you walk into as discovered.',
+          'Explory uses your location to show your current hex, home tile, and activities.',
         isIosBackgroundLocationEnabled: false,
         isAndroidBackgroundLocationEnabled: false,
       },
     ],
-    [
-      'react-native-maps',
-      {
-        iosGoogleMapsApiKey: googleMapsApiKey,
-        androidGoogleMapsApiKey: googleMapsApiKey,
-      },
-    ],
   ],
-  extra: {
-    googleMapsApiKeyConfigured: googleMapsApiKey.length > 0,
-  },
 };
 
 export default config;
