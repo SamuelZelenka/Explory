@@ -3,10 +3,12 @@ import { describe, it } from 'node:test';
 
 import {
   HEX_SIZE_METERS,
+  fitRegionToMapSize,
   hexAt,
   hexCenter,
   hexPolygon,
   hexesInRegion,
+  metersPerDegreeLng,
   metersToAxial,
   axialToMeters,
 } from './hex';
@@ -60,6 +62,16 @@ describe('hex grid', () => {
     });
     assert.ok(hexes.length > 10);
     assert.ok(hexes.some((hex) => hex.id === hexAt(STOCKHOLM).id));
+  });
+
+  it('fits longitude span so hexes stay regular on wide screens', () => {
+    const fitted = fitRegionToMapSize(
+      { ...STOCKHOLM, latitudeDelta: 0.012, longitudeDelta: 0.012 },
+      { width: 1280, height: 800 },
+    );
+    const heightMeters = fitted.latitudeDelta * 110540;
+    const widthMeters = fitted.longitudeDelta * metersPerDegreeLng(59);
+    assert.ok(Math.abs(widthMeters / heightMeters - 1280 / 800) < 0.001);
   });
 });
 

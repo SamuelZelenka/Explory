@@ -1,13 +1,12 @@
 import { StatusBar } from 'expo-status-bar';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
   Linking,
   Modal,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -28,9 +27,11 @@ import {
   type Activity,
   type ActivityState,
 } from './src/activity';
+import { AppMenu, type MenuAction } from './src/AppMenu';
 import { loadActivityState, loadVisitMap, saveActivityState, saveVisitMap } from './src/appStorage';
 import { HexHeatMap } from './src/HexHeatMap';
 import {
+  fitRegionToMapSize,
   hexAt,
   shouldShowGrid,
   type HexId,
@@ -63,6 +64,11 @@ const MAX_DISCOVERY_ACCURACY_METERS = 40;
 const MIN_DELTA = 0.002;
 const MAX_DELTA = 0.35;
 
+type ImportStatus = {
+  kind: 'idle' | 'working' | 'success' | 'error';
+  message: string;
+};
+
 export default function App() {
   const location = useForegroundLocation();
   const [visits, setVisits] = useState<VisitMap>({});
@@ -71,14 +77,15 @@ export default function App() {
   const [region, setRegion] = useState<MapRegion>(FALLBACK_REGION);
   const [mapSize, setMapSize] = useState<MapSize>({ width: 0, height: 0 });
   const [followUser, setFollowUser] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [editingActivityId, setEditingActivityId] = useState<string | null>(null);
   const [draftDescription, setDraftDescription] = useState('');
   const [routePlan, setRoutePlan] = useState<RoutePlan>(emptyRoutePlan());
   const [pickMode, setPickMode] = useState<'destination' | 'checkpoint' | null>(null);
   const [routeError, setRouteError] = useState<string | null>(null);
-  const [importing, setImporting] = useState(false);
-  const [importMessage, setImportMessage] = useState<string | null>(null);
+  const [importStatus, setImportStatus] = useState<ImportStatus>({ kind: 'idle', message: '' });
   const centeredOnce = useRef(false);
   const activityStateRef = useRef(activityState);
   activityStateRef.current = activityState;
@@ -129,19 +136,34 @@ export default function App() {
   }, [hydrated, gpsUsable, currentHexId, activityState.homeHexId]);
 
   useEffect(() => {
+    if (importStatus.kind !== 'success') {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setImportStatus({ kind: 'idle', message: '' });
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [importStatus]);
+
+  useEffect(() => {
     if (!location.fix) {
       return;
     }
     if (!centeredOnce.current || followUser) {
       centeredOnce.current = true;
-      setRegion((previous) => ({
-        latitude: location.fix!.latitude,
-        longitude: location.fix!.longitude,
-        latitudeDelta: previous.latitudeDelta,
-        longitudeDelta: previous.longitudeDelta,
-      }));
+      setRegion((previous) =>
+        fitRegionToMapSize(
+          {
+            latitude: location.fix!.latitude,
+            longitude: location.fix!.longitude,
+            latitudeDelta: previous.latitudeDelta,
+            longitudeDelta: previous.longitudeDelta,
+          },
+          mapSize,
+        ),
+      );
     }
-  }, [followUser, location.fix]);
+  }, [followUser, location.fix, mapSize]);
 
   const showGrid = mapSize.width > 0 && shouldShowGrid(region, mapSize);
   const discovered = discoveredCount(visits);
@@ -165,6 +187,7 @@ export default function App() {
     setMapSize((previous) =>
       previous.width === size.width && previous.height === size.height ? previous : size,
     );
+    setRegion((previous) => fitRegionToMapSize(previous, size));
   }, []);
 
   const handlePanStart = useCallback(() => {
@@ -197,11 +220,13 @@ export default function App() {
       return;
     }
     persistActivities(setHomeTile(activityState, currentHexId));
+    setMenuOpen(false);
   }
 
   function handleEndActivity() {
     const ended = endActivity(activityState, currentHexId, new Date().toISOString());
     persistActivities(ended.state);
+    setMenuOpen(false);
     if (ended.ended) {
       setEditingActivityId(ended.ended.id);
       setDraftDescription(ended.ended.description);
@@ -232,6 +257,7 @@ export default function App() {
     try {
       await Linking.openURL(url);
       setRouteError(null);
+      setMenuOpen(false);
     } catch {
       setRouteError('Could not open Google Maps.');
     }
@@ -239,29 +265,44 @@ export default function App() {
 
   function handleFollowMe() {
     setFollowUser(true);
+    setMenuOpen(false);
     if (!location.fix) {
       return;
     }
-    setRegion((previous) => ({
-      latitude: location.fix!.latitude,
-      longitude: location.fix!.longitude,
-      latitudeDelta: previous.latitudeDelta,
-      longitudeDelta: previous.longitudeDelta,
-    }));
+    setRegion((previous) =>
+      fitRegionToMapSize(
+        {
+          latitude: location.fix!.latitude,
+          longitude: location.fix!.longitude,
+          latitudeDelta: previous.latitudeDelta,
+          longitudeDelta: previous.longitudeDelta,
+        },
+        mapSize,
+      ),
+    );
   }
 
   function zoomBy(factor: number) {
     setFollowUser(false);
-    setRegion((previous) => ({
-      ...previous,
-      latitudeDelta: clamp(previous.latitudeDelta * factor, MIN_DELTA, MAX_DELTA),
-      longitudeDelta: clamp(previous.longitudeDelta * factor, MIN_DELTA, MAX_DELTA),
-    }));
+    setRegion((previous) =>
+      fitRegionToMapSize(
+        {
+          ...previous,
+          latitudeDelta: clamp(previous.latitudeDelta * factor, MIN_DELTA, MAX_DELTA),
+        },
+        mapSize,
+      ),
+    );
+  }
+
+  function openImportSheet() {
+    setMenuOpen(false);
+    setImportStatus({ kind: 'idle', message: '' });
+    setImportOpen(true);
   }
 
   async function handleImportTimeline() {
-    setImporting(true);
-    setImportMessage(null);
+    setImportStatus({ kind: 'working', message: 'Choose a Timeline JSON file…' });
     try {
       const picked = await DocumentPicker.getDocumentAsync({
         type: ['application/json', 'text/json', 'text/plain', '*/*'],
@@ -269,49 +310,144 @@ export default function App() {
         multiple: false,
       });
       if (picked.canceled || !picked.assets[0]) {
+        setImportStatus({ kind: 'idle', message: 'No file selected.' });
         return;
       }
       const asset = picked.assets[0];
       if (asset.size != null && asset.size > MAX_IMPORT_CHARS) {
         throw new Error('This Timeline file is too large to import on the phone. Export a shorter range if you can.');
       }
-      const file = new File(asset.uri);
-      const text = await file.text();
+      const text = await readPickedFile(asset);
       const imported = importTimelineJson(text);
       setVisits(imported.visits);
       await saveVisitMap(imported.visits);
       const lastPoint = [...imported.points].sort((a, b) => (a.timeMs ?? 0) - (b.timeMs ?? 0)).at(-1);
       if (lastPoint) {
         setFollowUser(false);
-        setRegion((previous) => ({
-          latitude: lastPoint.latitude,
-          longitude: lastPoint.longitude,
-          latitudeDelta: previous.latitudeDelta,
-          longitudeDelta: previous.longitudeDelta,
-        }));
+        setRegion((previous) =>
+          fitRegionToMapSize(
+            {
+              latitude: lastPoint.latitude,
+              longitude: lastPoint.longitude,
+              latitudeDelta: previous.latitudeDelta,
+              longitudeDelta: previous.longitudeDelta,
+            },
+            mapSize,
+          ),
+        );
       }
-      setImportMessage(
-        `Imported ${imported.points.length} Timeline points into ${discoveredCount(imported.visits)} hexes.`,
-      );
+      setImportStatus({
+        kind: 'success',
+        message: `Imported ${imported.points.length} points into ${discoveredCount(imported.visits)} hexes.`,
+      });
     } catch (caught) {
-      setImportMessage(caught instanceof Error ? caught.message : 'Could not import that Timeline file.');
-    } finally {
-      setImporting(false);
+      setImportStatus({
+        kind: 'error',
+        message: caught instanceof Error ? caught.message : 'Could not import that Timeline file.',
+      });
     }
   }
 
-  if (Platform.OS === 'web') {
-    return (
-      <View style={styles.centered}>
-        <Text style={styles.title}>Explory</Text>
-        <Text style={styles.body}>
-          This slice runs on iPhone and Android. Open the project with Expo Go or a development
-          build to import Timeline data and view the hex heat map.
-        </Text>
-        <StatusBar style="dark" />
-      </View>
-    );
-  }
+  const menuActions: MenuAction[] = [
+    {
+      id: 'import',
+      label: 'Import Timeline',
+      detail: 'Choose Timeline.json or location-history.json',
+      tone: 'primary',
+      onPress: openImportSheet,
+    },
+    {
+      id: 'home',
+      label: activityState.homeHexId === currentHexId ? 'Home tile set' : 'Set home tile',
+      detail: currentHexId ? undefined : 'Waiting for GPS',
+      disabled: !currentHexId,
+      onPress: handleSetHome,
+    },
+    {
+      id: 'activities',
+      label: 'Activities',
+      detail: currentActivity ? 'An activity is in progress' : undefined,
+      onPress: () => {
+        setMenuOpen(false);
+        setHistoryOpen(true);
+      },
+    },
+    ...(currentActivity
+      ? [
+          {
+            id: 'end-activity',
+            label: 'End activity',
+            tone: 'danger' as const,
+            onPress: handleEndActivity,
+          },
+        ]
+      : []),
+    {
+      id: 'destination',
+      label: routePlan.destination ? 'Move destination' : 'Pick destination',
+      detail: undefined,
+      onPress: () => {
+        setFollowUser(false);
+        setPickMode('destination');
+        setMenuOpen(false);
+      },
+    },
+    {
+      id: 'checkpoint',
+      label: 'Add checkpoint',
+      detail:
+        routePlan.checkpoints.length >= MAX_CHECKPOINTS
+          ? 'Checkpoint limit reached'
+          : routePlan.destination
+            ? undefined
+            : 'Set a destination first',
+      disabled: !routePlan.destination || routePlan.checkpoints.length >= MAX_CHECKPOINTS,
+      onPress: () => {
+        setFollowUser(false);
+        setPickMode('checkpoint');
+        setMenuOpen(false);
+      },
+    },
+    ...(routePlan.destination
+      ? [
+          {
+            id: 'open-maps',
+            label: 'Open in Google Maps',
+            detail: undefined,
+            tone: 'primary' as const,
+            onPress: () => void handleOpenInGoogleMaps(),
+          },
+        ]
+      : []),
+    ...(routePlan.destination || routePlan.checkpoints.length > 0
+      ? [
+          {
+            id: 'clear-route',
+            label: 'Clear route',
+            onPress: () => {
+              setRoutePlan(emptyRoutePlan());
+              setPickMode(null);
+              setRouteError(null);
+              setMenuOpen(false);
+            },
+          },
+        ]
+      : []),
+  ];
+
+  const statusLine = pickMode
+    ? `Tap the map to set the ${pickMode === 'destination' ? 'destination' : 'checkpoint'}.`
+    : routeError
+      ? routeError
+      : importStatus.kind === 'success' || importStatus.kind === 'error'
+        ? importStatus.message
+        : routePlan.destination
+          ? `Route ${formatDistance(plannedDistance)}`
+          : discovered === 0
+            ? 'Open Menu to import Timeline.'
+          : currentActivity
+            ? 'Activity in progress'
+            : null;
 
   return (
     <View style={styles.container}>
@@ -331,133 +467,37 @@ export default function App() {
         onPanStart={handlePanStart}
       />
 
-      <View style={styles.hud} pointerEvents="box-none">
-        <View style={styles.card}>
+      <View style={styles.topBar} pointerEvents="box-none">
+        <View style={styles.statChip}>
           <Text style={styles.kicker}>Explory</Text>
-          <Text style={styles.count}>{discovered}</Text>
-          <Text style={styles.caption}>
-            {discovered === 1 ? 'hex visited' : 'hexes visited'}
+          <Text style={styles.count}>
+            {discovered} {discovered === 1 ? 'hex' : 'hexes'}
           </Text>
-          {currentHex ? (
-            <Text style={styles.meta}>Standing in {currentHex.id}</Text>
-          ) : (
-            <Text style={styles.meta}>Waiting for GPS…</Text>
-          )}
-          {activityState.homeHexId ? (
-            <Text style={styles.meta}>Home {activityState.homeHexId}</Text>
-          ) : (
-            <Text style={styles.meta}>No home tile yet</Text>
-          )}
-          {currentActivity ? (
-            <Text style={styles.meta}>Activity in progress</Text>
-          ) : (
-            <Text style={styles.meta}>No active activity</Text>
-          )}
-          {location.fix?.accuracy != null ? (
-            <Text style={styles.meta}>GPS ±{Math.round(location.fix.accuracy)} m</Text>
-          ) : null}
-          {discovered === 0 ? (
-            <Text style={styles.meta}>Import a Timeline export to fill the heat map.</Text>
-          ) : (
-            <Text style={styles.meta}>Heat map comes from the imported Timeline file.</Text>
-          )}
-          {importMessage ? <Text style={styles.meta}>{importMessage}</Text> : null}
-          {routePlan.destination ? (
-            <Text style={styles.meta}>
-              Route {formatDistance(plannedDistance)}
-              {routePlan.checkpoints.length > 0
-                ? ` · ${routePlan.checkpoints.length} checkpoint${routePlan.checkpoints.length === 1 ? '' : 's'}`
-                : ''}
-            </Text>
-          ) : null}
-          {pickMode ? (
-            <Text style={styles.meta}>
-              Tap the map to set the {pickMode === 'destination' ? 'destination' : 'checkpoint'}.
-            </Text>
-          ) : null}
-          {routeError ? <Text style={styles.meta}>{routeError}</Text> : null}
         </View>
-
-        <View style={styles.actions}>
-          <Pressable
-            style={[styles.actionButton, importing && styles.actionDisabled]}
-            onPress={() => void handleImportTimeline()}
-            disabled={importing}
-          >
-            <Text style={styles.actionLabel}>{importing ? 'Importing…' : 'Import Timeline'}</Text>
-          </Pressable>
-          <Pressable
-            style={[styles.actionButton, !currentHexId && styles.actionDisabled]}
-            onPress={handleSetHome}
-            disabled={!currentHexId}
-          >
-            <Text style={styles.actionLabel}>
-              {activityState.homeHexId === currentHexId ? 'Home tile set' : 'Set home tile'}
-            </Text>
-          </Pressable>
-          {currentActivity ? (
-            <Pressable style={styles.endButton} onPress={handleEndActivity}>
-              <Text style={styles.actionLabel}>End activity</Text>
-            </Pressable>
-          ) : null}
-          <Pressable style={styles.secondaryButton} onPress={() => setHistoryOpen(true)}>
-            <Text style={styles.secondaryLabel}>Activities</Text>
-          </Pressable>
-          <Pressable
-            style={styles.secondaryButton}
-            onPress={() => {
-              setFollowUser(false);
-              setPickMode('destination');
-            }}
-          >
-            <Text style={styles.secondaryLabel}>
-              {routePlan.destination ? 'Move destination' : 'Pick destination'}
-            </Text>
-          </Pressable>
-          <Pressable
-            style={[
-              styles.secondaryButton,
-              (!routePlan.destination || routePlan.checkpoints.length >= MAX_CHECKPOINTS) &&
-                styles.actionDisabled,
-            ]}
-            disabled={!routePlan.destination || routePlan.checkpoints.length >= MAX_CHECKPOINTS}
-            onPress={() => {
-              setFollowUser(false);
-              setPickMode('checkpoint');
-            }}
-          >
-            <Text style={styles.secondaryLabel}>Add checkpoint</Text>
-          </Pressable>
-          {routePlan.destination ? (
-            <Pressable style={styles.actionButton} onPress={() => void handleOpenInGoogleMaps()}>
-              <Text style={styles.actionLabel}>Open in Google Maps</Text>
-            </Pressable>
-          ) : null}
-          {routePlan.destination || routePlan.checkpoints.length > 0 ? (
-            <Pressable
-              style={styles.secondaryButton}
-              onPress={() => {
-                setRoutePlan(emptyRoutePlan());
-                setPickMode(null);
-                setRouteError(null);
-              }}
-            >
-              <Text style={styles.secondaryLabel}>Clear route</Text>
-            </Pressable>
-          ) : null}
-          <Pressable style={styles.secondaryButton} onPress={() => zoomBy(0.6)}>
-            <Text style={styles.secondaryLabel}>Zoom in</Text>
-          </Pressable>
-          <Pressable style={styles.secondaryButton} onPress={() => zoomBy(1.6)}>
-            <Text style={styles.secondaryLabel}>Zoom out</Text>
-          </Pressable>
-          {!followUser ? (
-            <Pressable style={styles.actionButton} onPress={handleFollowMe}>
-              <Text style={styles.actionLabel}>Follow me</Text>
-            </Pressable>
-          ) : null}
-        </View>
+        <Pressable style={styles.menuButton} onPress={() => setMenuOpen(true)}>
+          <Text style={styles.menuButtonLabel}>Menu</Text>
+        </Pressable>
       </View>
+
+      <View style={styles.zoomControls} pointerEvents="box-none">
+        <Pressable style={styles.zoomButton} onPress={() => zoomBy(0.6)}>
+          <Text style={styles.zoomLabel}>+</Text>
+        </Pressable>
+        <Pressable style={styles.zoomButton} onPress={() => zoomBy(1.6)}>
+          <Text style={styles.zoomLabel}>−</Text>
+        </Pressable>
+        {!followUser ? (
+          <Pressable style={styles.zoomButton} onPress={handleFollowMe}>
+            <Text style={styles.followLabel}>◎</Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      {statusLine && !menuOpen ? (
+        <View style={styles.statusChip} pointerEvents="none">
+          <Text style={styles.statusText}>{statusLine}</Text>
+        </View>
+      ) : null}
 
       {location.permission !== 'granted' || location.error ? (
         <View style={styles.banner}>
@@ -475,6 +515,51 @@ export default function App() {
           <Text style={styles.bannerText}>Zoom in to see the hex grid.</Text>
         </View>
       ) : null}
+
+      <AppMenu
+        visible={menuOpen}
+        title="Menu"
+        actions={menuActions}
+        onClose={() => setMenuOpen(false)}
+      />
+
+      <Modal visible={importOpen} animationType="fade" transparent onRequestClose={() => setImportOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Import Timeline</Text>
+            <Text style={styles.importHelp}>
+              Export Timeline on your phone, then choose that JSON file. Android usually saves
+              Timeline.json. iPhone saves location-history.json.
+            </Text>
+            {importStatus.kind === 'working' ? <ActivityIndicator color="#0F766E" /> : null}
+            {importStatus.message ? (
+              <Text
+                style={[
+                  styles.importResult,
+                  importStatus.kind === 'error' && styles.importError,
+                  importStatus.kind === 'success' && styles.importSuccess,
+                ]}
+              >
+                {importStatus.message}
+              </Text>
+            ) : null}
+            <View style={styles.modalActions}>
+              <Pressable style={styles.secondaryButton} onPress={() => setImportOpen(false)}>
+                <Text style={styles.secondaryLabel}>Done</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.actionButton, importStatus.kind === 'working' && styles.actionDisabled]}
+                disabled={importStatus.kind === 'working'}
+                onPress={() => void handleImportTimeline()}
+              >
+                <Text style={styles.actionLabel}>
+                  {importStatus.kind === 'working' ? 'Importing…' : 'Choose file'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <Modal visible={historyOpen} animationType="slide" onRequestClose={() => setHistoryOpen(false)}>
         <View style={styles.modalScreen}>
@@ -542,6 +627,21 @@ export default function App() {
   );
 }
 
+async function readPickedFile(asset: DocumentPicker.DocumentPickerAsset): Promise<string> {
+  if (asset.file) {
+    return asset.file.text();
+  }
+  try {
+    return await new File(asset.uri).text();
+  } catch {
+    const response = await fetch(asset.uri);
+    if (!response.ok) {
+      throw new Error('Could not read the selected file.');
+    }
+    return response.text();
+  }
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
@@ -563,40 +663,20 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#E2E8F0',
   },
-  centered: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 24,
-    backgroundColor: '#F8FAFC',
-    gap: 12,
-  },
-  title: {
-    fontSize: 28,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  body: {
-    fontSize: 16,
-    lineHeight: 22,
-    color: '#334155',
-    textAlign: 'center',
-  },
-  hud: {
+  topBar: {
     position: 'absolute',
-    top: 56,
+    top: 52,
     left: 16,
     right: 16,
-    gap: 12,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
   },
-  card: {
-    alignSelf: 'flex-start',
+  statChip: {
     backgroundColor: 'rgba(248, 250, 252, 0.94)',
     borderRadius: 16,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    minWidth: 168,
-    maxWidth: '100%',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     shadowColor: '#0F172A',
     shadowOpacity: 0.12,
     shadowRadius: 12,
@@ -604,34 +684,75 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   kicker: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
     letterSpacing: 0.6,
     textTransform: 'uppercase',
     color: '#0F766E',
   },
   count: {
-    marginTop: 4,
-    fontSize: 36,
+    marginTop: 2,
+    fontSize: 18,
     fontWeight: '800',
     color: '#0F172A',
   },
-  caption: {
-    fontSize: 14,
-    color: '#334155',
+  menuButton: {
+    backgroundColor: '#0F766E',
+    borderRadius: 999,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
   },
-  meta: {
-    marginTop: 6,
-    fontSize: 12,
-    color: '#475569',
+  menuButtonLabel: {
+    color: '#F8FAFC',
+    fontWeight: '700',
+    fontSize: 15,
   },
-  actions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+  zoomControls: {
+    position: 'absolute',
+    right: 16,
+    top: 120,
     gap: 8,
   },
+  zoomButton: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: 'rgba(248, 250, 252, 0.94)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 3,
+  },
+  zoomLabel: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: '#0F172A',
+    lineHeight: 24,
+  },
+  followLabel: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#0F766E',
+    lineHeight: 20,
+  },
+  statusChip: {
+    position: 'absolute',
+    left: 16,
+    right: 70,
+    bottom: 28,
+    backgroundColor: 'rgba(248, 250, 252, 0.94)',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  statusText: {
+    color: '#0F172A',
+    fontSize: 13,
+  },
   actionButton: {
-    alignSelf: 'flex-start',
     backgroundColor: '#0F766E',
     borderRadius: 999,
     paddingHorizontal: 14,
@@ -640,16 +761,8 @@ const styles = StyleSheet.create({
   actionDisabled: {
     opacity: 0.5,
   },
-  endButton: {
-    alignSelf: 'flex-start',
-    backgroundColor: '#9A3412',
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-  },
   secondaryButton: {
-    alignSelf: 'flex-start',
-    backgroundColor: 'rgba(248, 250, 252, 0.94)',
+    backgroundColor: '#E2E8F0',
     borderRadius: 999,
     paddingHorizontal: 14,
     paddingVertical: 8,
@@ -666,7 +779,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 16,
     right: 16,
-    bottom: 32,
+    bottom: 72,
     backgroundColor: 'rgba(248, 250, 252, 0.96)',
     borderRadius: 14,
     padding: 14,
@@ -678,7 +791,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 16,
     right: 16,
-    bottom: 32,
+    bottom: 72,
     backgroundColor: 'rgba(248, 250, 252, 0.96)',
     borderRadius: 14,
     padding: 14,
@@ -687,6 +800,17 @@ const styles = StyleSheet.create({
     flex: 1,
     color: '#0F172A',
     fontSize: 14,
+  },
+  body: {
+    fontSize: 16,
+    lineHeight: 22,
+    color: '#334155',
+    textAlign: 'center',
+  },
+  meta: {
+    marginTop: 6,
+    fontSize: 12,
+    color: '#475569',
   },
   modalScreen: {
     flex: 1,
@@ -712,6 +836,22 @@ const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: '700',
     color: '#0F172A',
+  },
+  importHelp: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: '#334155',
+  },
+  importResult: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: '#334155',
+  },
+  importError: {
+    color: '#9A3412',
+  },
+  importSuccess: {
+    color: '#0F766E',
   },
   input: {
     minHeight: 96,

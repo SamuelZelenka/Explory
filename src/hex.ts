@@ -149,6 +149,20 @@ export function shouldShowGrid(region: MapRegion, mapSize: MapSize, size = HEX_S
   return hexPixelSize(region, mapSize, size) >= MIN_HEX_PIXELS;
 }
 
+/** Keep hexes regular by matching longitude span to the map aspect ratio. */
+export function fitRegionToMapSize(region: MapRegion, mapSize: MapSize): MapRegion {
+  if (mapSize.width <= 0 || mapSize.height <= 0 || region.latitudeDelta <= 0) {
+    return region;
+  }
+  const heightMeters = region.latitudeDelta * METERS_PER_DEG_LAT;
+  const widthMeters = heightMeters * (mapSize.width / mapSize.height);
+  const longitudeDelta = widthMeters / metersPerDegreeLng(latitudeBand(region.latitude));
+  if (Math.abs(longitudeDelta - region.longitudeDelta) < 1e-12) {
+    return region;
+  }
+  return { ...region, longitudeDelta };
+}
+
 export function hexesInRegion(region: MapRegion, size = HEX_SIZE_METERS): Array<{
   id: HexId;
   band: number;

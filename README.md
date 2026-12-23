@@ -50,13 +50,13 @@ Then:
 - Press `a` for Android, or
 - Press `i` for the iOS simulator (macOS)
 
-Grant **foreground** location permission when asked. Tap **Import Timeline** and choose the exported JSON file. Explory maps those points onto hexes, counts a visit when consecutive points enter a hex, and replaces the stored heat map so a second import of the same file stays consistent.
+Grant **foreground** location permission when asked. The hex map stays on screen. Open **Menu**, tap **Import Timeline**, then **Choose file** and pick the exported JSON. Explory maps those points onto hexes, counts a visit when consecutive points enter a hex, replaces the stored heat map, and shows a short result or error.
 
-The hex grid covers the screen until tiles are too small. Pan to move, and use Zoom in / Zoom out. Follow me recenters on GPS.
+The hex grid covers the screen until tiles are too small. Pan to move, and use the + / − controls. After you pan, a locate control recenters on GPS.
 
-Set a home tile while standing on it. Going more than two tiles away starts an activity. End it with **End activity**, or by walking back onto the home tile. When an activity ends, you can add a description, and you can edit that description later from **Activities**.
+Set a home tile from **Menu** while standing on it. Going more than two tiles away starts an activity. End it from **Menu**, or by walking back onto the home tile. When an activity ends, you can add a description, and you can edit that description later from **Activities**.
 
-Pick a destination on the heat map, add checkpoints, and read the route distance in the app. **Open in Google Maps** launches the Google Maps app with that destination and those stops. Distance is the straight-line total through the selected points, so the app does not call the Directions API.
+From **Menu**, pick a destination, add checkpoints, and read the route distance. **Open in Google Maps** launches the Google Maps app with that destination and those stops. Distance is the straight-line total through the selected points, so the app does not call the Directions API.
 
 ## Scripts
 
