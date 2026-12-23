@@ -1,0 +1,7 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true
+  },
+  "exclude": ["src/hex.test.ts", "src/app.test.ts", "src/timelineImport.test.ts", "src/visitDays.test.ts", "src/mercator.test.ts"]
+}
