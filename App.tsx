@@ -1,5 +1,4 @@
 import { StatusBar } from 'expo-status-bar';
-import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -304,20 +303,18 @@ export default function App() {
   async function handleImportTimeline() {
     setImportStatus({ kind: 'working', message: 'Choose a Timeline JSON file…' });
     try {
-      const picked = await DocumentPicker.getDocumentAsync({
-        type: ['application/json', 'text/json', 'text/plain', '*/*'],
-        copyToCacheDirectory: true,
-        multiple: false,
+      const picked = await File.pickFileAsync({
+        mimeTypes: ['application/json', 'text/json', 'text/plain', '*/*'],
       });
-      if (picked.canceled || !picked.assets[0]) {
+      if (picked.canceled || !picked.result) {
         setImportStatus({ kind: 'idle', message: 'No file selected.' });
         return;
       }
-      const asset = picked.assets[0];
-      if (asset.size != null && asset.size > MAX_IMPORT_CHARS) {
+      const file = picked.result;
+      if (file.size != null && file.size > MAX_IMPORT_CHARS) {
         throw new Error('This Timeline file is too large to import on the phone. Export a shorter range if you can.');
       }
-      const text = await readPickedFile(asset);
+      const text = await file.text();
       const imported = importTimelineJson(text);
       setVisits(imported.visits);
       await saveVisitMap(imported.visits);
@@ -625,21 +622,6 @@ export default function App() {
       <StatusBar style="dark" />
     </View>
   );
-}
-
-async function readPickedFile(asset: DocumentPicker.DocumentPickerAsset): Promise<string> {
-  if (asset.file) {
-    return asset.file.text();
-  }
-  try {
-    return await new File(asset.uri).text();
-  } catch {
-    const response = await fetch(asset.uri);
-    if (!response.ok) {
-      throw new Error('Could not read the selected file.');
-    }
-    return response.text();
-  }
 }
 
 function clamp(value: number, min: number, max: number): number {
