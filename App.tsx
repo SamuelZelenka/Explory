@@ -6,6 +6,7 @@ import {
   FlatList,
   Linking,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -27,11 +28,20 @@ import {
   type ActivityState,
 } from './src/activity';
 import { AppMenu, type MenuAction } from './src/AppMenu';
-import { loadActivityState, loadVisitMap, saveActivityState, saveVisitMap } from './src/appStorage';
+import {
+  loadActivityState,
+  loadVisitDays,
+  loadVisitMap,
+  saveActivityState,
+  saveVisitDays,
+  saveVisitMap,
+} from './src/appStorage';
 import { HexHeatMap } from './src/HexHeatMap';
 import {
   fitRegionToMapSize,
   hexAt,
+  hexCenter,
+  parseHexId,
   shouldShowGrid,
   type HexId,
   type LatLng,
@@ -48,8 +58,17 @@ import {
   routePoints,
   type RoutePlan,
 } from './src/route';
+import { MAP_ATTRIBUTION, MAP_COPYRIGHT_URL } from './src/fantasyMap';
 import { importTimelineJson, MAX_IMPORT_CHARS } from './src/timelineImport';
 import { useForegroundLocation } from './src/useForegroundLocation';
+import { VisitCalendar } from './src/VisitCalendar';
+import {
+  dayKeys,
+  formatDayLabel,
+  visitDaysFromPoints,
+  visitsForDay,
+  type VisitDays,
+} from './src/visitDays';
 import { discoveredCount, type VisitMap } from './src/visits';
 
 const FALLBACK_REGION: MapRegion = {
@@ -71,6 +90,8 @@ type ImportStatus = {
 export default function App() {
   const location = useForegroundLocation();
   const [visits, setVisits] = useState<VisitMap>({});
+  const [visitDays, setVisitDays] = useState<VisitDays>({});
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [activityState, setActivityState] = useState<ActivityState>(emptyActivityState());
   const [hydrated, setHydrated] = useState(false);
   const [region, setRegion] = useState<MapRegion>(FALLBACK_REGION);
@@ -78,6 +99,7 @@ export default function App() {
   const [followUser, setFollowUser] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [editingActivityId, setEditingActivityId] = useState<string | null>(null);
   const [draftDescription, setDraftDescription] = useState('');
@@ -91,13 +113,16 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([loadVisitMap(), loadActivityState()]).then(([storedVisits, storedActivities]) => {
-      if (!cancelled) {
-        setVisits(storedVisits);
-        setActivityState(storedActivities);
-        setHydrated(true);
-      }
-    });
+    void Promise.all([loadVisitMap(), loadVisitDays(), loadActivityState()]).then(
+      ([storedVisits, storedDays, storedActivities]) => {
+        if (!cancelled) {
+          setVisits(storedVisits);
+          setVisitDays(storedDays);
+          setActivityState(storedActivities);
+          setHydrated(true);
+        }
+      },
+    );
     return () => {
       cancelled = true;
     };
@@ -165,7 +190,9 @@ export default function App() {
   }, [followUser, location.fix, mapSize]);
 
   const showGrid = mapSize.width > 0 && shouldShowGrid(region, mapSize);
-  const discovered = discoveredCount(visits);
+  const visibleVisits = visitsForDay(visits, visitDays, selectedDay);
+  const discovered = discoveredCount(visibleVisits);
+  const importedDays = dayKeys(visitDays);
   const currentActivity = activeActivity(activityState);
   const editingActivity =
     activityState.activities.find((activity) => activity.id === editingActivityId) ?? null;
@@ -303,21 +330,18 @@ export default function App() {
   async function handleImportTimeline() {
     setImportStatus({ kind: 'working', message: 'Choose a Timeline JSON file…' });
     try {
-      const picked = await File.pickFileAsync({
-        mimeTypes: ['application/json', 'text/json', 'text/plain', '*/*'],
-      });
-      if (picked.canceled || !picked.result) {
+      const text = await readTimelineFileText();
+      if (text == null) {
         setImportStatus({ kind: 'idle', message: 'No file selected.' });
         return;
       }
-      const file = picked.result;
-      if (file.size != null && file.size > MAX_IMPORT_CHARS) {
-        throw new Error('This Timeline file is too large to import on the phone. Export a shorter range if you can.');
-      }
-      const text = await file.text();
       const imported = importTimelineJson(text);
+      const importedVisitDays = visitDaysFromPoints(imported.points);
       setVisits(imported.visits);
+      setVisitDays(importedVisitDays);
+      setSelectedDay(null);
       await saveVisitMap(imported.visits);
+      await saveVisitDays(importedVisitDays);
       const lastPoint = [...imported.points].sort((a, b) => (a.timeMs ?? 0) - (b.timeMs ?? 0)).at(-1);
       if (lastPoint) {
         setFollowUser(false);
@@ -337,6 +361,10 @@ export default function App() {
         kind: 'success',
         message: `Imported ${imported.points.length} points into ${discoveredCount(imported.visits)} hexes.`,
       });
+      if (dayKeys(importedVisitDays).length > 0) {
+        setImportOpen(false);
+        setCalendarOpen(true);
+      }
     } catch (caught) {
       setImportStatus({
         kind: 'error',
@@ -353,6 +381,41 @@ export default function App() {
       tone: 'primary',
       onPress: openImportSheet,
     },
+    {
+      id: 'calendar',
+      label: 'Visit calendar',
+      detail:
+        importedDays.length === 0
+          ? 'Import Timeline first'
+          : selectedDay
+            ? formatDayLabel(selectedDay)
+            : `${importedDays.length} ${importedDays.length === 1 ? 'day' : 'days'} imported`,
+      disabled: importedDays.length === 0,
+      onPress: () => {
+        setMenuOpen(false);
+        setCalendarOpen(true);
+      },
+    },
+    ...(selectedDay
+      ? [
+          {
+            id: 'all-days',
+            label: 'Show all days',
+            onPress: () => {
+              setSelectedDay(null);
+              setMenuOpen(false);
+              const centers = Object.keys(visits).map((hexId) => {
+                const parsed = parseHexId(hexId);
+                return hexCenter(parsed.band, parsed.axial);
+              });
+              if (centers.length > 0) {
+                setFollowUser(false);
+                setRegion((previous) => fitRegionToPoints(centers, mapSize, previous));
+              }
+            },
+          },
+        ]
+      : []),
     {
       id: 'home',
       label: activityState.homeHexId === currentHexId ? 'Home tile set' : 'Set home tile',
@@ -440,6 +503,8 @@ export default function App() {
         ? importStatus.message
         : routePlan.destination
           ? `Route ${formatDistance(plannedDistance)}`
+          : selectedDay
+            ? `Showing ${formatDayLabel(selectedDay)}`
           : discovered === 0
             ? 'Open Menu to import Timeline.'
           : currentActivity
@@ -451,7 +516,7 @@ export default function App() {
       <HexHeatMap
         region={region}
         mapSize={mapSize}
-        visits={visits}
+        visits={visibleVisits}
         currentHexId={currentHexId}
         homeHexId={activityState.homeHexId}
         currentFix={currentFix}
@@ -470,6 +535,7 @@ export default function App() {
           <Text style={styles.count}>
             {discovered} {discovered === 1 ? 'hex' : 'hexes'}
           </Text>
+          {selectedDay ? <Text style={styles.dayChip}>{formatDayLabel(selectedDay)}</Text> : null}
         </View>
         <Pressable style={styles.menuButton} onPress={() => setMenuOpen(true)}>
           <Text style={styles.menuButtonLabel}>Menu</Text>
@@ -496,6 +562,15 @@ export default function App() {
         </View>
       ) : null}
 
+      <Pressable
+        style={styles.attribution}
+        onPress={() => {
+          void Linking.openURL(MAP_COPYRIGHT_URL);
+        }}
+      >
+        <Text style={styles.attributionText}>{MAP_ATTRIBUTION}</Text>
+      </Pressable>
+
       {location.permission !== 'granted' || location.error ? (
         <View style={styles.banner}>
           {location.permission === 'pending' && !location.error ? (
@@ -518,6 +593,26 @@ export default function App() {
         title="Menu"
         actions={menuActions}
         onClose={() => setMenuOpen(false)}
+      />
+
+      <VisitCalendar
+        visible={calendarOpen}
+        days={visitDays}
+        selectedDay={selectedDay}
+        onSelectDay={(dayKey) => {
+          setSelectedDay(dayKey);
+          const dayVisits = visitsForDay(visits, visitDays, dayKey);
+          const centers = Object.keys(dayVisits).map((hexId) => {
+            const parsed = parseHexId(hexId);
+            return hexCenter(parsed.band, parsed.axial);
+          });
+          if (centers.length === 0) {
+            return;
+          }
+          setFollowUser(false);
+          setRegion((previous) => fitRegionToPoints(centers, mapSize, previous));
+        }}
+        onClose={() => setCalendarOpen(false)}
       />
 
       <Modal visible={importOpen} animationType="fade" transparent onRequestClose={() => setImportOpen(false)}>
@@ -624,6 +719,64 @@ export default function App() {
   );
 }
 
+async function readTimelineFileText(): Promise<string | null> {
+  if (Platform.OS === 'web') {
+    return readWebTimelineFileText();
+  }
+  const picked = await File.pickFileAsync({
+    mimeTypes: ['application/json', 'text/json', 'text/plain', '*/*'],
+  });
+  if (picked.canceled || !picked.result) {
+    return null;
+  }
+  const file = picked.result;
+  if (file.size != null && file.size > MAX_IMPORT_CHARS) {
+    throw new Error('This Timeline file is too large to import on the phone. Export a shorter range if you can.');
+  }
+  return file.text();
+}
+
+function readWebTimelineFileText(): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/json,.json,text/plain,text/json';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) {
+        resolve(null);
+        return;
+      }
+      if (file.size > MAX_IMPORT_CHARS) {
+        reject(new Error('This Timeline file is too large to import on the phone. Export a shorter range if you can.'));
+        return;
+      }
+      void file.text().then(resolve, reject);
+    };
+    input.addEventListener('cancel', () => resolve(null));
+    input.click();
+  });
+}
+
+function fitRegionToPoints(points: LatLng[], mapSize: MapSize, previous: MapRegion): MapRegion {
+  const latitudes = points.map((point) => point.latitude);
+  const longitudes = points.map((point) => point.longitude);
+  const minLat = Math.min(...latitudes);
+  const maxLat = Math.max(...latitudes);
+  const minLng = Math.min(...longitudes);
+  const maxLng = Math.max(...longitudes);
+  const latitudeDelta = clamp(Math.max(maxLat - minLat, MIN_DELTA) * 1.8, MIN_DELTA, MAX_DELTA);
+  return fitRegionToMapSize(
+    {
+      latitude: (minLat + maxLat) / 2,
+      longitude: (minLng + maxLng) / 2,
+      latitudeDelta,
+      longitudeDelta: previous.longitudeDelta,
+    },
+    mapSize,
+  );
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
@@ -643,7 +796,7 @@ function formatWhen(iso: string): string {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#e6d3a3',
   },
   topBar: {
     position: 'absolute',
@@ -677,6 +830,12 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '800',
     color: '#0F172A',
+  },
+  dayChip: {
+    marginTop: 2,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#0F766E',
   },
   menuButton: {
     backgroundColor: '#0F766E',
@@ -724,11 +883,26 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 16,
     right: 70,
-    bottom: 28,
+    bottom: 48,
     backgroundColor: 'rgba(248, 250, 252, 0.94)',
     borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
+  },
+  attribution: {
+    position: 'absolute',
+    right: 10,
+    bottom: 10,
+    maxWidth: 260,
+    backgroundColor: 'rgba(246, 236, 210, 0.92)',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  attributionText: {
+    color: '#3b2a1a',
+    fontSize: 10,
+    lineHeight: 13,
   },
   statusText: {
     color: '#0F172A',

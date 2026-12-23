@@ -1,7 +1,8 @@
 import { useMemo, useRef } from 'react';
 import { PanResponder, StyleSheet, View } from 'react-native';
-import Svg, { Circle, Polygon, Polyline } from 'react-native-svg';
+import Svg, { Circle, Defs, Path, Pattern, Polygon, Polyline, Rect } from 'react-native-svg';
 
+import { FantasyMapLayer } from './FantasyMapLayer';
 import {
   hexesInRegion,
   shouldShowGrid,
@@ -10,7 +11,10 @@ import {
   type MapRegion,
   type MapSize,
 } from './hex';
+import { latLngToScreen, panRegionByPixels, screenToLatLng } from './mercator';
 import { heatFill, maxVisits, type VisitMap } from './visits';
+
+export { latLngToScreen, screenToLatLng };
 
 type HexHeatMapProps = {
   region: MapRegion;
@@ -71,11 +75,7 @@ export function HexHeatMap({
           const dx = gesture.dx - lastPan.current.x;
           const dy = gesture.dy - lastPan.current.y;
           lastPan.current = { x: gesture.dx, y: gesture.dy };
-          onRegionChange({
-            ...current,
-            longitude: current.longitude - (dx / size.width) * current.longitudeDelta,
-            latitude: current.latitude + (dy / size.height) * current.latitudeDelta,
-          });
+          onRegionChange(panRegionByPixels(current, size, dx, dy));
         },
         onPanResponderRelease: (event, gesture) => {
           if (Math.abs(gesture.dx) > 6 || Math.abs(gesture.dy) > 6) {
@@ -103,6 +103,18 @@ export function HexHeatMap({
     >
       {mapSize.width > 0 ? (
         <Svg width={mapSize.width} height={mapSize.height}>
+          <Defs>
+            <Pattern id="parchmentGrain" patternUnits="userSpaceOnUse" width={18} height={18}>
+              <Rect width={18} height={18} fill="#e6d3a3" />
+              <Circle cx={3} cy={5} r={0.7} fill="#d2bc86" />
+              <Circle cx={11} cy={2} r={0.5} fill="#cbb57d" />
+              <Circle cx={15} cy={12} r={0.8} fill="#d8c394" />
+              <Circle cx={7} cy={14} r={0.6} fill="#c4ae78" />
+              <Path d="M0 9.5c4-1 8 1.2 18-0.4" stroke="#d7c28d" strokeWidth={0.6} fill="none" />
+            </Pattern>
+          </Defs>
+          <Rect width={mapSize.width} height={mapSize.height} fill="url(#parchmentGrain)" />
+          <FantasyMapLayer region={region} mapSize={mapSize} />
           {hexes.map((hex) => {
             const visitCount = visits[hex.id]?.visits ?? 0;
             const isCurrent = currentHexId === hex.id;
@@ -121,9 +133,9 @@ export function HexHeatMap({
                     ? heatFill(visitCount, peak)
                     : isCurrent
                       ? 'rgba(15, 118, 110, 0.16)'
-                      : 'rgba(15, 23, 42, 0.06)'
+                      : 'rgba(59, 42, 26, 0.04)'
                 }
-                stroke={isHome ? '#1D4ED8' : isCurrent ? '#0F766E' : visitCount > 0 ? '#9A3412' : '#334155'}
+                stroke={isHome ? '#1D4ED8' : isCurrent ? '#0F766E' : visitCount > 0 ? '#9A3412' : '#5c4a36'}
                 strokeWidth={isHome || isCurrent ? 2.5 : 1}
               />
             );
@@ -169,27 +181,9 @@ export function HexHeatMap({
   );
 }
 
-export function latLngToScreen(point: LatLng, region: MapRegion, size: MapSize): { x: number; y: number } {
-  const west = region.longitude - region.longitudeDelta / 2;
-  const north = region.latitude + region.latitudeDelta / 2;
-  return {
-    x: ((point.longitude - west) / region.longitudeDelta) * size.width,
-    y: ((north - point.latitude) / region.latitudeDelta) * size.height,
-  };
-}
-
-export function screenToLatLng(x: number, y: number, region: MapRegion, size: MapSize): LatLng {
-  const west = region.longitude - region.longitudeDelta / 2;
-  const north = region.latitude + region.latitudeDelta / 2;
-  return {
-    longitude: west + (x / size.width) * region.longitudeDelta,
-    latitude: north - (y / size.height) * region.latitudeDelta,
-  };
-}
-
 const styles = StyleSheet.create({
   canvas: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#e6d3a3',
   },
 });

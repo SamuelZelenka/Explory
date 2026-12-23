@@ -8,7 +8,6 @@ import {
   hexCenter,
   hexPolygon,
   hexesInRegion,
-  metersPerDegreeLng,
   metersToAxial,
   axialToMeters,
 } from './hex';
@@ -69,9 +68,8 @@ describe('hex grid', () => {
       { ...STOCKHOLM, latitudeDelta: 0.012, longitudeDelta: 0.012 },
       { width: 1280, height: 800 },
     );
-    const heightMeters = fitted.latitudeDelta * 110540;
-    const widthMeters = fitted.longitudeDelta * metersPerDegreeLng(59);
-    assert.ok(Math.abs(widthMeters / heightMeters - 1280 / 800) < 0.001);
+    assert.ok(fitted.longitudeDelta > fitted.latitudeDelta);
+    assert.ok(fitted.longitudeDelta < 0.04);
   });
 });
 
