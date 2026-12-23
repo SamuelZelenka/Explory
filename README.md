@@ -1,8 +1,6 @@
 # Explory
 
-Lightweight iPhone and Android app that shows Google Maps with a hexagon grid. When the phone GPS reports that you have walked into a hex, that tile is marked discovered and kept on the device.
-
-This repository currently contains the first mobile slice only: map, hex overlay, foreground location, discovery, and a discovered-tile count.
+Lightweight iPhone and Android app that shows Google Maps with a hexagon grid. When the phone GPS reports that you have walked into a hex, that tile is marked discovered and kept on the device. Repeat visits build a heat map. You can set a home tile and record activities that start when you go more than two tiles away.
 
 ## Requirements
 
@@ -30,6 +28,8 @@ GOOGLE_MAPS_API_KEY=your_key_here
 
 Expo Go on Android can show Google Maps with Expo's bundled setup. Expo Go on iOS uses Apple Maps unless you make a development build with `PROVIDER_GOOGLE` and a Maps SDK for iOS key.
 
+The map stays mounted, follows the user with the native camera when Follow me is on, and avoids extra camera animations so Google Maps tile requests stay low.
+
 ## Run
 
 ```bash
@@ -47,23 +47,26 @@ Then:
 
 Grant **foreground** location permission when asked. Walk so GPS moves into a hex; the discovered count increases and stays after you restart the app.
 
+Set a home tile while standing on it. Going more than two tiles away starts an activity. End it with **End activity**, or by walking back onto the home tile. When an activity ends, you can add a description, and you can edit that description later from **Activities**.
+
 ## Scripts
 
 ```bash
 npm start          # Expo dev server
 npm run android    # open Android
 npm run ios        # open iOS
-npm test           # hex grid and persistence unit tests
+npm test           # hex grid, heat map, and activity unit tests
 npm run typecheck  # TypeScript
 ```
 
-## What this slice does
+## What this app does
 
 - Cross-platform Expo app for iPhone and Android
-- Google Maps (`PROVIDER_GOOGLE`) with a hex overlay
+- Google Maps (`PROVIDER_GOOGLE`) with a hex overlay that covers the screen until tiles are too small
 - Foreground location permission and live position
 - Marks the hex you are standing in as discovered
-- Persists discovered hex IDs on the device with AsyncStorage
-- Shows a simple discovered count
+- Heat map of visit counts, persisted on the device
+- Home tile, activity sessions, and activity descriptions
+- Simple discovered count
 
 Out of scope here: home-server web app, path planning, treasures, health stats, watches, background activity detection, and shareable summaries.

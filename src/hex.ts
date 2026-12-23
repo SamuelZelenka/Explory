@@ -85,6 +85,19 @@ export function cubeRound(fracQ: number, fracR: number): Axial {
   return { q, r };
 }
 
+export function hexDistance(a: Axial, b: Axial): number {
+  return (Math.abs(a.q - b.q) + Math.abs(a.q + a.r - b.q - b.r) + Math.abs(a.r - b.r)) / 2;
+}
+
+export function hexDistanceBetweenIds(fromId: HexId, toId: HexId): number {
+  const from = parseHexId(fromId);
+  const to = parseHexId(toId);
+  if (from.band !== to.band) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return hexDistance(from.axial, to.axial);
+}
+
 export function hexAt(point: LatLng, size = HEX_SIZE_METERS): { id: HexId; band: number; axial: Axial } {
   const band = latitudeBand(point.latitude);
   const { x, y } = project(point, band);
@@ -116,7 +129,25 @@ export type MapRegion = {
   longitudeDelta: number;
 };
 
-const MAX_VISIBLE_HEXES = 450;
+export const MIN_HEX_PIXELS = 11;
+
+export type MapSize = {
+  width: number;
+  height: number;
+};
+
+export function hexPixelSize(region: MapRegion, mapSize: MapSize, size = HEX_SIZE_METERS): number {
+  if (mapSize.width <= 0 || mapSize.height <= 0 || region.latitudeDelta <= 0) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const metersPerPixel = (region.latitudeDelta * METERS_PER_DEG_LAT) / mapSize.height;
+  const hexHeightMeters = size * 2;
+  return hexHeightMeters / metersPerPixel;
+}
+
+export function shouldShowGrid(region: MapRegion, mapSize: MapSize, size = HEX_SIZE_METERS): boolean {
+  return hexPixelSize(region, mapSize, size) >= MIN_HEX_PIXELS;
+}
 
 export function hexesInRegion(region: MapRegion, size = HEX_SIZE_METERS): Array<{
   id: HexId;
@@ -125,12 +156,12 @@ export function hexesInRegion(region: MapRegion, size = HEX_SIZE_METERS): Array<
   coordinates: LatLng[];
 }> {
   const band = latitudeBand(region.latitude);
-  const padLat = region.latitudeDelta * 0.6;
-  const padLng = region.longitudeDelta * 0.6;
-  const south = region.latitude - padLat;
-  const north = region.latitude + padLat;
-  const west = region.longitude - padLng;
-  const east = region.longitude + padLng;
+  const hexPadLat = (size * 2.4) / METERS_PER_DEG_LAT;
+  const hexPadLng = (size * 2.4) / metersPerDegreeLng(band);
+  const south = region.latitude - region.latitudeDelta / 2 - hexPadLat;
+  const north = region.latitude + region.latitudeDelta / 2 + hexPadLat;
+  const west = region.longitude - region.longitudeDelta / 2 - hexPadLng;
+  const east = region.longitude + region.longitudeDelta / 2 + hexPadLng;
 
   const corners: LatLng[] = [
     { latitude: south, longitude: west },
@@ -162,29 +193,30 @@ export function hexesInRegion(region: MapRegion, size = HEX_SIZE_METERS): Array<
   for (let q = minQ; q <= maxQ; q += 1) {
     for (let r = minR; r <= maxR; r += 1) {
       const axial = { q, r };
+      const polygon = hexPolygon(band, axial, size);
+      const overlaps = polygon.some(
+        (vertex) =>
+          vertex.latitude >= south &&
+          vertex.latitude <= north &&
+          vertex.longitude >= west &&
+          vertex.longitude <= east,
+      );
       const center = hexCenter(band, axial, size);
-      if (
-        center.latitude < south - 0.002 ||
-        center.latitude > north + 0.002 ||
-        center.longitude < west - 0.002 ||
-        center.longitude > east + 0.002
-      ) {
+      const centerInside =
+        center.latitude >= south &&
+        center.latitude <= north &&
+        center.longitude >= west &&
+        center.longitude <= east;
+      if (!overlaps && !centerInside) {
         continue;
       }
       hexes.push({
         id: hexId(band, axial),
         band,
         axial,
-        coordinates: hexPolygon(band, axial, size),
+        coordinates: polygon,
       });
-      if (hexes.length >= MAX_VISIBLE_HEXES) {
-        return hexes;
-      }
     }
   }
   return hexes;
-}
-
-export function shouldShowGrid(region: MapRegion): boolean {
-  return region.latitudeDelta < 0.08;
 }

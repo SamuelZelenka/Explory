@@ -3,5 +3,5 @@
   "compilerOptions": {
     "strict": true
   },
-  "exclude": ["src/hex.test.ts"]
+  "exclude": ["src/hex.test.ts", "src/app.test.ts"]
 }
